@@ -151,13 +151,15 @@ class TreeMaster {
         }
     }
     
-
-    private int[][] parent;
+    
+    private int[] top, etArr, etBackArr, sz, pos, inv;
     private final int[] p1;
     private final int[] depArr;
-    private final int K, V, R;
+    private final int V, R;
 
     private final IntMutList[] G;
+    private IntMutList dfsOrder = new IntMutList();
+    private int[] dfsOrderBack;
     private int[][] g2;
     
     public TreeMaster(int n, int root) {
@@ -168,7 +170,7 @@ class TreeMaster {
         this.R = root;
         
         while ((1 << K) < V) K++;
-        this.K = K;
+
         p1 = new int[V];
         Arrays.fill(p1, -1);
         depArr = new int[V];
@@ -176,10 +178,8 @@ class TreeMaster {
 
     public void addEdge(int u, int v) { G[u].add(v); G[v].add(u); }
 
-    // assert: the graph is an tree
+    // assert: the graph is a tree
     public int[][] buildMain() {
-        
-
         g2 = new int[V][];
         for (int i = 0; i < V; i++) {
             g2[i] = G[i].toArray();
@@ -190,27 +190,11 @@ class TreeMaster {
         return g2;
     }
 
-    // assert: buildMain() called
-    public void buildLca() {
-        parent = new int[K][V];
-        for (int[] p : parent) {Arrays.fill(p, -1);}
-        parent[0] = p1;
-
-        for (int k = 0; k+1 < K; k++) {
-            for (int v = 0; v < V; v++) {
-                if (parent[k][v] < 0) {
-                    parent[k+1][v] = -1;
-                } else {
-                    parent[k+1][v] = parent[k][parent[k][v]];
-                }
-            }
-        }
-    }
-
     private void dfs() {
         Arrays.fill(depArr, -1);
 
         IntMutList stack = new IntMutList();
+
         p1[R] = -1;
         depArr[R] = 0;
 
@@ -218,6 +202,7 @@ class TreeMaster {
 
         while (!stack.isEmpty()) {
             int c = stack.pollLast();
+            dfsOrder.add(c);
             for (int k : g2[c]) {
                 if (depArr[k] != -1) { continue; }
                 
@@ -229,68 +214,74 @@ class TreeMaster {
         }
     }
 
-    public int lca(int u, int v) {
-        if (depArr[u] < depArr[v]) {
-            var tmp = u; u = v; v = tmp;
-        }
-        int K = parent.length;
+    public void buildHld() {
+        sz = new int[V];
+        int[] heavy = new int[V];
+        Arrays.fill(heavy, -1);
 
-        for (int k = 0; k < K; k++) {
-            if (((depArr[u] - depArr[v]) >> k & 1) != 0) {
-                u = parent[k][u];
+        for (int i = V - 1; i >= 0; i--) {
+            int v = dfsOrder.get(i);
+            sz[v]++;
+            int p = p1[v];
+            if (p >= 0) {
+                sz[p] += sz[v];
+                if (heavy[p] == -1 || sz[v] > sz[heavy[p]]) heavy[p] = v;
             }
         }
 
-        if (u == v) return u;
-        for (int k = K - 1; k >= 0; k--) {
-            if (parent[k][u] != parent[k][v]) {
-                u = parent[k][u];
-                v = parent[k][v];
-            }
-        }
-        return parent[0][u];
-    }
-
-    // 2^k par of v
-    public int directParentArray(int v, int k) {
-        return parent[k][v];
-    }
-
-    public int parent(final int v) {
-        return p1[v];
-    }
-
-    public int parent(final int v, final int k) {
-        if (k == 1) { return parent(v); }
-
-        int b = k;
-        int x = v;
-        while (b != 0) {
-            int t0 = Integer.numberOfTrailingZeros(b);
-            x = parent[t0][x];
-            if (x == -1) { return -1; }
-
-            b ^= 1 << t0;
-        }
-
-        return x;
-    }
-
-    public int distance(int u, int v) {
-        int l = lca(u, v);
-        return depArr[u] + depArr[v] - 2 * depArr[l];
-    }
-
-    public int depth(int v) {
-        return depArr[v];
-    }
-
-    // returns: {int[] et, int[] back}
-    // assert: buildMain() called
-    public int[][] eulerTour() {
+        pos = new int[V];
+        inv = new int[V];
         IntMutList stack = new IntMutList();
-        int[] et = new int[2 * V];
-        int[] back = new int[2 * V];
+        stack.add(R);
+        top = new int[V];
+        top[R] = R;
+        int cur = 0;
+
+        while (!stack.isEmpty()) {
+            int v = stack.pollLast();
+            pos[v] = cur;
+            inv[cur++] = v;
+
+            int h = heavy[v];
+            for (int k : g2[v]) {
+                if (k == p1[v] || k == h) continue;
+                top[k] = k;
+                stack.add(k);
+            }
+            if (h != -1) {
+                top[h] = top[v];
+                stack.add(h);
+            }
+        }
+    }
+
+    public int lca(int a, int b) {
+        while (top[a] != top[b]) {
+            if (depArr[top[a]] > depArr[top[b]]) { a = p1[top[a]]; }
+            else { b = p1[top[b]]; }
+        }
+        return depArr[a] < depArr[b] ? a : b;
+    }
+
+    public int getDfsOrder(int i) {
+        return dfsOrder.get(i);
+    }
+
+    public int backDfsOrder(int v) {
+        if (dfsOrderBack == null) {
+            dfsOrderBack = new int[V];
+            for (int i = 0; i < V; i++) {
+                dfsOrderBack[dfsOrder.get(i)] = i;
+            }
+        }
+
+        return dfsOrderBack[v];
+    }
+
+    public void buildEulerTour() {
+        IntMutList stack = new IntMutList();
+        etArr = new int[2 * V];
+        etBackArr = new int[2 * V];
 
         int index = 0;
 
@@ -303,26 +294,97 @@ class TreeMaster {
             }
             et[index] = at;
             back[at + N] = index++;
+
+            (reverse order)
         */
 
         while (!stack.isEmpty()) {
             int c = stack.pollLast();
             if (c < 0) {
                 c = ~c;
-                et[index] = c;
-                back[c + V] = index++;
+                etArr[index] = c;
+                etBackArr[c + V] = index++;
                 continue;
             }
 
-            et[index] = c;
-            back[c] = index++;
+            etArr[index] = c;
+            etBackArr[c] = index++;
             stack.add(~c);
 
             for (int k : g2[c]) {
                 if (k != parent(c)) stack.add(k);
             }
         }
+    }
 
-        return new int[][] {et, back};
+    public int etBack(int i) {
+        if (i < 0) i = (~i) + V;
+        return etBackArr[i];
+    }
+
+    public int etGet(int t) {
+        return etArr[t];
+    }
+
+    public int[] fromLeavesToRoot() {
+        IntMutList[] buckets = new IntMutList[V];
+        for (int i = 0; i < V; i++) buckets[i] = new IntMutList(4);
+
+        for (int i = 0; i < V; i++) {
+            buckets[depArr[i]].add(i);
+        }
+
+        IntMutList res = new IntMutList(V);
+
+        for (int i = V-1; i >= 0; i--) {
+            buckets[i].stream().forEach(res::add);
+        }
+        
+        return res.toArray();
+    }
+
+    public int[] fromRootToLeaves() {
+        IntMutList[] buckets = new IntMutList[V];
+        for (int i = 0; i < V; i++) buckets[i] = new IntMutList(4);
+
+        for (int i = 0; i < V; i++) {
+            buckets[depArr[i]].add(i);
+        }
+
+        IntMutList res = new IntMutList(V);
+
+        for (int i = 0; i < V; i++) {
+            buckets[i].stream().forEach(res::add);
+        }
+        
+        return res.toArray();
+    }
+
+    public int compareDepth(int u, int v) {
+        return Integer.compare(depArr[u], depArr[v]);
+    }
+    
+    public int parent(final int v) {
+        return p1[v];
+    }
+
+    public int parent(int v, int k) {
+        if (k < 0 || k > depArr[v]) return -1;
+        while (true) {
+            int t = top[v];
+            int d = depArr[v] - depArr[t];
+            if (k <= d) return inv[pos[v] - k];
+            k -= d + 1;
+            v = p1[t];
+        }
+    }
+
+    public int distance(int u, int v) {
+        int l = lca(u, v);
+        return depArr[u] + depArr[v] - 2 * depArr[l];
+    }
+
+    public int depth(int v) {
+        return depArr[v];
     }
 }

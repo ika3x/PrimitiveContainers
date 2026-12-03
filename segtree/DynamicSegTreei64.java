@@ -12,8 +12,6 @@ public class DynamicSegTreei64 {
     final int NULLPTR = -1, ROOT = 0;
     final IntMutList lp = new IntMutList();
     final IntMutList rp = new IntMutList();
-    final LongMutList intervalMin = new LongMutList();
-    final IntMutList intervalSize = new IntMutList();
     final LongMutList value = new LongMutList();
     
     public DynamicSegTreei64(int b, LongBinaryOperator op, long e) {
@@ -23,8 +21,6 @@ public class DynamicSegTreei64 {
 
         lp.add(NULLPTR);
         rp.add(NULLPTR);
-        intervalMin.add(0L);
-        intervalSize.add(B);
         value.add(E);
     }
 
@@ -34,35 +30,30 @@ public class DynamicSegTreei64 {
 
     public void set(long idx, long x) {
         exclusiveRangeCheck(idx);
+        exclusiveRangeCheck(idx);
         int[] path = new int[B + 1];
-        int curNode = ROOT;
-        path[0] = curNode;
-        int pt = 0;
-        int is = -1;
-        while ((is = intervalSize.get(curNode)) > 0) {
-            long bd = intervalMin.get(curNode) | (1L << (is-1));
-            int nextNode = makeNodeIfAbsent(curNode, idx < bd);
-            path[++pt] = (curNode = nextNode);
+        int cur = ROOT;
+        path[0] = cur;
+        for (int i = B-1, d=1; i >= 0; i--, d++) {
+            cur = makeNodeIfAbsent(cur, ((idx >> i) & 1) == 0);
+            path[d] = cur;
         }
-
-        value.set(curNode, x);
-
-        for (int i = B-1; i >= 0; i--) {
-            value.set(path[i], op.applyAsLong(getNodeValue(lp.get(path[i])), getNodeValue(rp.get(path[i]))));
+        value.set(cur, x);
+        for (int d = B-1; d >= 0; d--) {
+            int n = path[d];
+            value.set(n, op.applyAsLong(getNodeValue(lp.get(n)), getNodeValue(rp.get(n))));
         }
     }
 
     public long get(long idx) {
         exclusiveRangeCheck(idx);
-        int curNode = ROOT;
-        int is = -1;
-        while ((is = intervalSize.get(curNode)) > 0) {
-            long bd = intervalMin.get(curNode) | (1L << (is-1));
-            curNode = ((idx < bd) ? lp : rp).get(curNode);
-            if (curNode == NULLPTR) return E;
+        int cur = ROOT;
+        for (int i = B-1; i >= 0; i--) {
+            long ib = 1L << i;
+            cur = ((idx & ib) == 0 ? lp : rp).get(cur);
+            if (cur == NULLPTR) return E;
         }
-
-        return value.get(curNode);
+        return value.get(cur);
     }
 
     public long prod(long l, long r) {
@@ -74,19 +65,21 @@ public class DynamicSegTreei64 {
         inclusiveRangeCheck(l);
         inclusiveRangeCheck(r);
         if (l == r) return E;
-        return prodRec(ROOT, l, r);
+        return prodRec(ROOT, 0L, B, l, r);
     }
 
-    private long prodRec(int node, long l, long r) {
+    private long prodRec(int node, long lo, int i, long l, long r) {
         if (node == NULLPTR) return E;
 
-        long lo = intervalMin.get(node);
-        long hi = lo + (1L << intervalSize.get(node));
-
+        long hi = lo + (1L << i);
         if (r <= lo || hi <= l) return E;
         if (l <= lo && hi <= r) return value.get(node);
 
-        return op.applyAsLong(prodRec(lp.get(node), l, r), prodRec(rp.get(node), l, r));
+        long mid = lo + (1L << (i - 1));
+        return op.applyAsLong(
+            prodRec(lp.get(node), lo, i - 1, l, r),
+            prodRec(rp.get(node), mid, i - 1, l, r)
+        );
     }
 
     public long allProd() {
@@ -101,8 +94,6 @@ public class DynamicSegTreei64 {
                 
                 lp.add(NULLPTR);
                 rp.add(NULLPTR);
-                intervalMin.add(intervalMin.get(node));
-                intervalSize.add(intervalSize.get(node) - 1);
                 value.add(E);
             }
 
@@ -114,8 +105,6 @@ public class DynamicSegTreei64 {
                 
                 lp.add(NULLPTR);
                 rp.add(NULLPTR);
-                intervalMin.add(intervalMin.get(node) | (1L << (intervalSize.get(node) - 1)));
-                intervalSize.add(intervalSize.get(node) - 1);
                 value.add(E);
             }
 
@@ -157,24 +146,10 @@ public class DynamicSegTreei64 {
 
         long mid = lo + ((hi - lo) >>> 1);
 
-        int result = maxRightRec(
-            lp.get(node),
-            l,
-            lo,
-            mid,
-            state,
-            f
-        );
+        int result = maxRightRec(lp.get(node), l, lo, mid, state, f);
         if (result != -1) return result;
 
-        return maxRightRec(
-            rp.get(node),
-            l,
-            mid,
-            hi,
-            state,
-            f
-        );
+        return maxRightRec(rp.get(node), l, mid, hi, state, f);
     }
 
     public int minLeft(int r, LongPredicate f) {
@@ -211,24 +186,10 @@ public class DynamicSegTreei64 {
 
         long mid = lo + ((hi - lo) >>> 1);
 
-        int result = minLeftRec(
-            rp.get(node),
-            r,
-            mid,
-            hi,
-            state,
-            f
-        );
+        int result = minLeftRec(rp.get(node), r, mid, hi, state, f);
         if (result != -1) return result;
 
-        return minLeftRec(
-            lp.get(node),
-            r,
-            lo,
-            mid,
-            state,
-            f
-        );
+        return minLeftRec(lp.get(node), r, lo, mid, state, f);
     }
 
     private long getNodeValue(int node) {
@@ -248,314 +209,6 @@ public class DynamicSegTreei64 {
             throw new IndexOutOfBoundsException(
                 String.format("Index %d out of bounds for the range [%d, %d].", p, 0, size())
             );
-        }
-    }
-
-    private static final int DEFAULT_CAPACITY = 8;
-
-    static class IntMutList implements Iterable<Integer> {
-        private int[] dat;
-        private int size;
-    
-        public IntMutList() {
-            this(DEFAULT_CAPACITY);
-        }
-        
-        public IntMutList(int capacity) {
-            dat = new int[capacity];
-            size = 0;
-        }
-    
-        public IntMutList(int[] in) {
-            size = in.length;
-            dat = new int[size];
-            System.arraycopy(in, 0, dat, 0, size);
-        }
-    
-        public void add(int x) {
-            if (size == dat.length) {
-                grow();
-            }
-            dat[size++] = x;
-        }
-    
-        public void set(int index, int value) {
-            checkIndex(index);
-            dat[index] = value;
-        }
-    
-        public int get(int index) {
-            checkIndex(index);
-            return dat[index];
-        }
-    
-        public int getFirst() {
-            return get(0);
-        }
-        
-        public int getLast() {
-            return get(size-1);
-        }
-    
-        public int pollLast() {
-            if (size == 0) {throw new NoSuchElementException();}
-            return dat[--size];
-        }
-    
-        public void removeLast() {
-            pollLast();
-        }
-    
-        public void clear() {
-            size = 0;
-        }
-    
-        public void sort() {
-            Arrays.sort(dat, 0, size);
-        }
-    
-        public int binarySearch(int target) {
-            int left = 0;
-            int right = size-1;
-            while (left <= right) {
-                int mid = left + ((right - left) >> 1);
-                if (dat[mid] == target) {return mid;}
-    
-                if (dat[mid] > target) {
-                    right = mid - 1;
-                } else {
-                    left = mid + 1;
-                }
-            }
-            return ~left;
-        }
-    
-        private void checkIndex(int index) {
-            if (index < 0 || index >= size) {
-                throw new ArrayIndexOutOfBoundsException("Index " + index + " out of bounds for size " + size);
-            }
-        }
-    
-        public int size() {
-            return size;
-        }
-    
-        public boolean isEmpty() {
-            return size == 0;
-        }
-    
-        public static IntMutList[] makeArray(int length) {
-            IntMutList[] res = new IntMutList[length];
-            for (int i = 0; i < res.length; i++) res[i] = new IntMutList();
-            return res;
-        }
-    
-        private void grow() {
-            int newCap = (dat.length <= 128) ? dat.length << 1 : dat.length + (dat.length >> 1);
-            newCap = Math.max(newCap, DEFAULT_CAPACITY);
-            int[] newData = new int[newCap];
-            System.arraycopy(dat, 0, newData, 0, size);
-            dat = newData;
-        }
-    
-        public int[] toArray() {
-            int[] res = new int[size];
-            System.arraycopy(dat, 0, res, 0, size);
-            return res;
-        }
-    
-        @Override
-        public String toString() {
-            if (size == 0) {return "[]";}
-            StringBuilder sb = new StringBuilder("[");
-            sb.append(dat[0]);
-            for (int i = 1; i < size; i++) {
-                sb.append(',').append(' ').append(dat[i]);
-            }
-            sb.append(']');
-    
-            return sb.toString();
-        }
-    
-        public String toCPString() {
-            if (size == 0) {return "";}
-            StringBuilder sb = new StringBuilder(Integer.toString(dat[0]));
-            for (int i = 1; i < size; i++) {
-                sb.append(' ').append(dat[i]);
-            }
-    
-            return sb.toString();
-        }
-    
-        @Override
-        public PrimitiveIterator.OfInt iterator() {
-            return new PrimitiveIterator.OfInt() {
-                private int cursor = 0;
-                @Override
-                public boolean hasNext() { return cursor < size; }
-                @Override
-                public int nextInt() {
-                    if (cursor >= size) throw new NoSuchElementException();
-                    return dat[cursor++];
-                }
-            };
-        }
-    
-        public IntStream stream() {
-            return Arrays.stream(dat, 0, size);
-        }
-    }
-    
-    static class LongMutList implements Iterable<Long> {
-        private long[] dat;
-        private int size;
-    
-        public LongMutList() {
-            this(DEFAULT_CAPACITY);
-        }
-        
-        public LongMutList(int capacity) {
-            dat = new long[capacity];
-            size = 0;
-        }
-    
-        public LongMutList(long[] in) {
-            size = in.length;
-            dat = new long[size];
-            System.arraycopy(in, 0, dat, 0, size);
-        }
-    
-        public void add(long x) {
-            if (size == dat.length) {
-                grow();
-            }
-            dat[size++] = x;
-        }
-    
-        public void set(int index, long value) {
-            checkIndex(index);
-            dat[index] = value;
-        }
-    
-        public long get(int index) {
-            checkIndex(index);
-            return dat[index];
-        }
-    
-        public long getFirst() {
-            return get(0);
-        }
-        
-        public long getLast() {
-            return get(size-1);
-        }
-    
-        public long pollLast() {
-            if (size == 0) {throw new NoSuchElementException();}
-            return dat[--size];
-        }
-    
-        public void removeLast() {
-            pollLast();
-        }
-    
-        public void clear() {
-            size = 0;
-        }
-    
-        public void sort() {
-            Arrays.sort(dat, 0, size);
-        }
-    
-        public int binarySearch(long target) {
-            int left = 0;
-            int right = size-1;
-            while (left <= right) {
-                int mid = left + ((right - left) >> 1);
-                if (dat[mid] == target) {return mid;}
-    
-                if (dat[mid] > target) {
-                    right = mid - 1;
-                } else {
-                    left = mid + 1;
-                }
-            }
-            return ~left;
-        }
-    
-        private void checkIndex(int index) {
-            if (index < 0 || index >= size) {
-                throw new ArrayIndexOutOfBoundsException("Index " + index + " out of bounds for size " + size);
-            }
-        }
-    
-        public int size() {
-            return size;
-        }
-    
-        public boolean isEmpty() {
-            return size == 0;
-        }
-    
-        private void grow() {
-            int newCap = (dat.length <= 128) ? dat.length << 1 : dat.length + (dat.length >> 1);
-            newCap = Math.max(newCap, DEFAULT_CAPACITY);
-            long[] newData = new long[newCap];
-            System.arraycopy(dat, 0, newData, 0, size);
-            dat = newData;
-        }
-    
-        public long[] toArray() {
-            long[] res = new long[size];
-            System.arraycopy(dat, 0, res, 0, size);
-            return res;
-        }
-    
-        public static LongMutList[] makeArray(int length) {
-            LongMutList[] res = new LongMutList[length];
-            for (int i = 0; i < res.length; i++) res[i] = new LongMutList();
-            return res;
-        }
-    
-        @Override
-        public String toString() {
-            if (size == 0) {return "[]";}
-            StringBuilder sb = new StringBuilder("[");
-            sb.append(dat[0]);
-            for (int i = 1; i < size; i++) {
-                sb.append(',').append(' ').append(dat[i]);
-            }
-            sb.append(']');
-    
-            return sb.toString();
-        }
-    
-        public String toCPString() {
-            if (size == 0) {return "";}
-            StringBuilder sb = new StringBuilder(Long.toString(dat[0]));
-            for (int i = 1; i < size; i++) {
-                sb.append(' ').append(dat[i]);
-            }
-    
-            return sb.toString();
-        }
-    
-        @Override
-        public PrimitiveIterator.OfLong iterator() {
-            return new PrimitiveIterator.OfLong() {
-                private int cursor = 0;
-                @Override
-                public boolean hasNext() { return cursor < size; }
-                @Override
-                public long nextLong() {
-                    if (cursor >= size) throw new NoSuchElementException();
-                    return dat[cursor++];
-                }
-            };
-        }
-    
-        public LongStream stream() {
-            return Arrays.stream(dat, 0, size);
         }
     }
 }

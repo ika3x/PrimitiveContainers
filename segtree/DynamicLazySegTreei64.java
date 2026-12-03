@@ -1,574 +1,294 @@
-import java.util.Arrays;
+import java.util.Objects;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongPredicate;
 
 public class DynamicLazySegTreei64 {
+    @FunctionalInterface
+    public interface FSMapper {
+        long apply(long f, long aggregate, long length);
+    }
+
     private static final int NULLPTR = -1;
     private static final int ROOT = 0;
 
-    @FunctionalInterface
-    public interface LongMapping {
-        long apply(long f, long s, long size);
-    }
+    private final long size;
+    private final LongBinaryOperator op;
+    private final long e;
+    private final FSMapper mapping;
+    private final LongBinaryOperator composition;
+    private final long id;
 
-    private final int B;
-    private final long DOMAIN_SIZE;
-
-    private final LongBinaryOperator Op;
-    private final long E;
-
-    private final LongMapping Mapping;
-    private final LongBinaryOperator Composition;
-    private final long Id;
-
-    private int[] lp;
-    private int[] rp;
-    private long[] intervalMin;
-    private int[] intervalSize;
-
-    private long[] value;
-    private long[] lazy;
-
-    private int nodeCount;
+    private final IntMutList lp = new IntMutList();
+    private final IntMutList rp = new IntMutList();
+    private final LongMutList value = new LongMutList();
+    private final LongMutList lazy = new LongMutList();
 
     public DynamicLazySegTreei64(
         int b,
         LongBinaryOperator op,
         long e,
-        LongMapping mapping,
+        FSMapper mapping,
         LongBinaryOperator composition,
         long id
     ) {
-        if (b < 0 || b >= 63) {
-            throw new IllegalArgumentException(
-                "b must satisfy 0 <= b < 63."
-            );
+        if (b < 0 || b > 62) {
+            throw new IllegalArgumentException("b must be in [0, 62]: " + b);
         }
 
-        this.B = b;
-        this.DOMAIN_SIZE = 1L << b;
+        this.size = 1L << b;
+        this.op = Objects.requireNonNull(op, "op");
+        this.e = e;
+        this.mapping = Objects.requireNonNull(mapping, "mapping");
+        this.composition = Objects.requireNonNull(composition, "composition");
+        this.id = id;
 
-        this.Op = op;
-        this.E = e;
-        this.Mapping = mapping;
-        this.Composition = composition;
-        this.Id = id;
-
-        int capacity = 8;
-
-        this.lp = new int[capacity];
-        this.rp = new int[capacity];
-        this.intervalMin = new long[capacity];
-        this.intervalSize = new int[capacity];
-        this.value = new long[capacity];
-        this.lazy = new long[capacity];
-
-        this.nodeCount = 1;
-
-        lp[ROOT] = NULLPTR;
-        rp[ROOT] = NULLPTR;
-        intervalMin[ROOT] = 0L;
-        intervalSize[ROOT] = B;
-        value[ROOT] = E;
-        lazy[ROOT] = Id;
+        newNode();
     }
 
     public long size() {
-        return DOMAIN_SIZE;
+        return size;
     }
 
-    /*
-     * a[p] = x
-     */
     public void set(long p, long x) {
         exclusiveRangeCheck(p);
-        setRec(ROOT, p, x);
+        setRec(ROOT, 0, size, p, x);
     }
 
-    private void setRec(int node, long p, long x) {
-        int sz = intervalSize[node];
-
-        if (sz == 0) {
-            value[node] = x;
-            lazy[node] = Id;
+    private void setRec(int node, long lo, long hi, long p, long x) {
+        if (hi - lo == 1) {
+            value.set(node, x);
             return;
         }
 
-        push(node);
-
-        long mid = intervalMin[node] | (1L << (sz - 1));
-
+        long mid = midpoint(lo, hi);
+        push(node, mid - lo);
         if (p < mid) {
-            setRec(ensureLeft(node), p, x);
+            setRec(ensureChild(lp, node), lo, mid, p, x);
         } else {
-            setRec(ensureRight(node), p, x);
+            setRec(ensureChild(rp, node), mid, hi, p, x);
         }
-
         pull(node);
     }
 
-    /*
-     * a[p]
-     */
     public long get(long p) {
         exclusiveRangeCheck(p);
-        return getRec(ROOT, p);
-    }
-
-    private long getRec(int node, long p) {
-        if (node == NULLPTR) {
-            return E;
-        }
-
-        int sz = intervalSize[node];
-
-        if (sz == 0) {
-            return value[node];
-        }
-
-        push(node);
-
-        long mid = intervalMin[node] | (1L << (sz - 1));
-
-        if (p < mid) {
-            return getRec(lp[node], p);
-        } else {
-            return getRec(rp[node], p);
-        }
-    }
-
-    /*
-     * prod([l, r))
-     */
-    public long prod(long l, long r) {
-        if (l > r) {
-            throw new IllegalArgumentException(
-                String.format("Invalid range: [%d, %d)", l, r)
-            );
-        }
-
-        inclusiveRangeCheck(l);
-        inclusiveRangeCheck(r);
-
-        if (l == r) {
-            return E;
-        }
-
-        return prodRec(ROOT, l, r);
-    }
-
-    private long prodRec(int node, long l, long r) {
-        if (node == NULLPTR) {
-            return E;
-        }
-
-        long lo = intervalMin[node];
-        long hi = lo + (1L << intervalSize[node]);
-
-        if (r <= lo || hi <= l) {
-            return E;
-        }
-
-        if (l <= lo && hi <= r) {
-            return value[node];
-        }
-
-        push(node);
-
-        return Op.applyAsLong(
-            prodRec(lp[node], l, r),
-            prodRec(rp[node], l, r)
-        );
-    }
-
-    public long allProd() {
-        return value[ROOT];
+        return prodRec(ROOT, 0, size, p, p + 1, id);
     }
 
     public void apply(long p, long f) {
         exclusiveRangeCheck(p);
-        applyPointRec(ROOT, p, f);
-    }
-
-    private void applyPointRec(int node, long p, long f) {
-        int sz = intervalSize[node];
-
-        if (sz == 0) {
-            applyTo(node, f);
-            return;
+        if (f != id) {
+            applyRec(ROOT, 0, size, p, p + 1, f);
         }
-
-        push(node);
-
-        long mid = intervalMin[node] | (1L << (sz - 1));
-
-        if (p < mid) {
-            applyPointRec(ensureLeft(node), p, f);
-        } else {
-            applyPointRec(ensureRight(node), p, f);
-        }
-
-        pull(node);
     }
 
     public void apply(long l, long r, long f) {
-        if (l > r) {
-            throw new IllegalArgumentException(
-                String.format("Invalid range: [%d, %d)", l, r)
-            );
+        rangeCheck(l, r);
+        if (l != r && f != id) {
+            applyRec(ROOT, 0, size, l, r, f);
         }
-
-        inclusiveRangeCheck(l);
-        inclusiveRangeCheck(r);
-
-        if (l == r) {
-            return;
-        }
-
-        applyRec(ROOT, l, r, f);
     }
 
-    private void applyRec(int node, long l, long r, long f) {
-        long lo = intervalMin[node];
-        long hi = lo + (1L << intervalSize[node]);
-
-        if (r <= lo || hi <= l) {
-            return;
-        }
-
+    private void applyRec(int node, long lo, long hi, long l, long r, long f) {
         if (l <= lo && hi <= r) {
-            applyTo(node, f);
+            applyToNode(node, f, hi - lo);
             return;
         }
 
-        if (intervalSize[node] == 0) {
-            applyTo(node, f);
-            return;
-        }
-
-        push(node);
-
-        long mid = lo | (1L << (intervalSize[node] - 1));
-
+        long mid = midpoint(lo, hi);
+        push(node, mid - lo);
         if (l < mid) {
-            applyRec(ensureLeft(node), l, r, f);
+            applyRec(ensureChild(lp, node), lo, mid, l, r, f);
         }
-
         if (mid < r) {
-            applyRec(ensureRight(node), l, r, f);
+            applyRec(ensureChild(rp, node), mid, hi, l, r, f);
         }
-
         pull(node);
+    }
+
+    public long prod(long l, long r) {
+        rangeCheck(l, r);
+        return l == r ? e : prodRec(ROOT, 0, size, l, r, id);
+    }
+
+    private long prodRec(
+        int node, long lo, long hi, long l, long r, long carry
+    ) {
+        if (r <= lo || hi <= l) return e;
+        if (node == NULLPTR && carry == id) return e;
+        if (l <= lo && hi <= r) return effectiveValue(node, carry, hi - lo);
+
+        long mid = midpoint(lo, hi);
+        long next = childCarry(node, carry);
+        return op.applyAsLong(
+            prodRec(child(lp, node), lo, mid, l, r, next),
+            prodRec(child(rp, node), mid, hi, l, r, next)
+        );
+    }
+
+    public long allProd() {
+        return value.get(ROOT);
     }
 
     public long maxRight(long l, LongPredicate f) {
         inclusiveRangeCheck(l);
+        predicateCheck(f);
+        if (l == size) return size;
 
-        if (!f.test(E)) {
-            throw new IllegalArgumentException(
-                "Identity element must satisfy the condition."
-            );
-        }
-
-        if (l == DOMAIN_SIZE) {
-            return l;
-        }
-
-        long[] state = new long[]{E};
-
-        long result = maxRightRec(
-            ROOT,
-            l,
-            0L,
-            DOMAIN_SIZE,
-            state,
-            f
-        );
-
-        return result == -1 ? DOMAIN_SIZE : result;
+        long[] acc = {e};
+        long result = maxRightRec(ROOT, 0, size, l, id, acc, f);
+        return result == -1 ? size : result;
     }
 
     private long maxRightRec(
-        int node,
-        long l,
-        long lo,
-        long hi,
-        long[] state,
-        LongPredicate f
+        int node, long lo, long hi, long l, long carry,
+        long[] acc, LongPredicate f
     ) {
-        if (node == NULLPTR || hi <= l) {
-            return -1;
-        }
+        if (hi <= l || (node == NULLPTR && carry == id)) return -1;
 
         if (l <= lo) {
-            long next = Op.applyAsLong(state[0], value[node]);
-
+            long next = op.applyAsLong(acc[0], effectiveValue(node, carry, hi - lo));
             if (f.test(next)) {
-                state[0] = next;
+                acc[0] = next;
                 return -1;
             }
-
-            if (hi - lo == 1) {
-                return lo;
-            }
+            if (hi - lo == 1) return lo;
         }
 
-        if (hi - lo == 1) {
-            return lo;
-        }
-
-        push(node);
-
-        long mid = lo + ((hi - lo) >>> 1);
-
-        long result = maxRightRec(
-            lp[node],
-            l,
-            lo,
-            mid,
-            state,
-            f
-        );
-
-        if (result != -1) {
-            return result;
-        }
-
-        return maxRightRec(
-            rp[node],
-            l,
-            mid,
-            hi,
-            state,
-            f
-        );
+        long mid = midpoint(lo, hi);
+        long next = childCarry(node, carry);
+        long result = maxRightRec(child(lp, node), lo, mid, l, next, acc, f);
+        return result != -1
+            ? result
+            : maxRightRec(child(rp, node), mid, hi, l, next, acc, f);
     }
 
     public long minLeft(long r, LongPredicate f) {
         inclusiveRangeCheck(r);
+        predicateCheck(f);
+        if (r == 0) return 0;
 
-        if (!f.test(E)) {
-            throw new IllegalArgumentException(
-                "Identity element must satisfy the condition."
-            );
-        }
-
-        if (r == 0) {
-            return 0;
-        }
-
-        long[] state = new long[]{E};
-
-        long result = minLeftRec(
-            ROOT,
-            r,
-            0L,
-            DOMAIN_SIZE,
-            state,
-            f
-        );
-
+        long[] acc = {e};
+        long result = minLeftRec(ROOT, 0, size, r, id, acc, f);
         return result == -1 ? 0 : result;
     }
 
     private long minLeftRec(
-        int node,
-        long r,
-        long lo,
-        long hi,
-        long[] state,
-        LongPredicate f
+        int node, long lo, long hi, long r, long carry,
+        long[] acc, LongPredicate f
     ) {
-        if (node == NULLPTR || r <= lo) {
-            return -1;
-        }
+        if (r <= lo || (node == NULLPTR && carry == id)) return -1;
 
         if (hi <= r) {
-            long next = Op.applyAsLong(value[node], state[0]);
-
+            long next = op.applyAsLong(effectiveValue(node, carry, hi - lo), acc[0]);
             if (f.test(next)) {
-                state[0] = next;
+                acc[0] = next;
                 return -1;
             }
-
-            if (hi - lo == 1) {
-                return hi;
-            }
+            if (hi - lo == 1) return hi;
         }
 
-        if (hi - lo == 1) {
-            return hi;
-        }
-
-        push(node);
-
-        long mid = lo + ((hi - lo) >>> 1);
-
-        long result = minLeftRec(
-            rp[node],
-            r,
-            mid,
-            hi,
-            state,
-            f
-        );
-
-        if (result != -1) {
-            return result;
-        }
-
-        return minLeftRec(
-            lp[node],
-            r,
-            lo,
-            mid,
-            state,
-            f
-        );
+        long mid = midpoint(lo, hi);
+        long next = childCarry(node, carry);
+        long result = minLeftRec(child(rp, node), mid, hi, r, next, acc, f);
+        return result != -1
+            ? result
+            : minLeftRec(child(lp, node), lo, mid, r, next, acc, f);
     }
 
-    private void applyTo(int node, long f) {
-        long segmentSize = 1L << intervalSize[node];
-
-        value[node] = Mapping.apply(
-            f,
-            value[node],
-            segmentSize
-        );
-
-        if (intervalSize[node] > 0) {
-            lazy[node] = Composition.applyAsLong(
-                f,
-                lazy[node]
-            );
-        }
+    private int newNode() {
+        int node = lp.size();
+        lp.add(NULLPTR);
+        rp.add(NULLPTR);
+        value.add(e);
+        lazy.add(id);
+        return node;
     }
 
-    private void push(int node) {
-        long f = lazy[node];
-
-        if (f == Id) {
-            return;
+    private int ensureChild(IntMutList pointers, int node) {
+        int child = pointers.get(node);
+        if (child == NULLPTR) {
+            child = newNode();
+            pointers.set(node, child);
         }
+        return child;
+    }
 
-        if (intervalSize[node] == 0) {
-            lazy[node] = Id;
-            return;
-        }
+    private int child(IntMutList pointers, int node) {
+        return node == NULLPTR ? NULLPTR : pointers.get(node);
+    }
 
-        int left = ensureLeft(node);
-        int right = ensureRight(node);
-
-        applyTo(left, f);
-        applyTo(right, f);
-
-        lazy[node] = Id;
+    private long nodeValue(int node) {
+        return node == NULLPTR ? e : value.get(node);
     }
 
     private void pull(int node) {
-        value[node] = Op.applyAsLong(
-            getNodeValue(lp[node]),
-            getNodeValue(rp[node])
-        );
+        value.set(node, op.applyAsLong(nodeValue(lp.get(node)), nodeValue(rp.get(node))));
     }
 
-    private long getNodeValue(int node) {
-        return node == NULLPTR ? E : value[node];
-    }
-
-    private int ensureLeft(int node) {
-        int child = lp[node];
-
-        if (child == NULLPTR) {
-            child = makeNode(
-                intervalMin[node],
-                intervalSize[node] - 1
-            );
-            lp[node] = child;
+    private void applyToNode(int node, long f, long length) {
+        value.set(node, mapping.apply(f, value.get(node), length));
+        if (length > 1) {
+            lazy.set(node, compose(f, lazy.get(node)));
         }
-
-        return child;
     }
 
-    private int ensureRight(int node) {
-        int child = rp[node];
+    private void push(int node, long childLength) {
+        long f = lazy.get(node);
+        if (f == id) return;
 
-        if (child == NULLPTR) {
-            long min = intervalMin[node]
-                | (1L << (intervalSize[node] - 1));
-
-            child = makeNode(
-                min,
-                intervalSize[node] - 1
-            );
-            rp[node] = child;
-        }
-
-        return child;
+        applyToNode(ensureChild(lp, node), f, childLength);
+        applyToNode(ensureChild(rp, node), f, childLength);
+        lazy.set(node, id);
     }
 
-    private int makeNode(long min, int size) {
-        ensureCapacity(nodeCount + 1);
-
-        int index = nodeCount++;
-
-        lp[index] = NULLPTR;
-        rp[index] = NULLPTR;
-        intervalMin[index] = min;
-        intervalSize[index] = size;
-        value[index] = E;
-        lazy[index] = Id;
-
-        return index;
+    private long compose(long newer, long older) {
+        if (newer == id) return older;
+        if (older == id) return newer;
+        return composition.applyAsLong(newer, older);
     }
 
-    private void ensureCapacity(int required) {
-        if (required <= lp.length) {
-            return;
+    private long effectiveValue(int node, long carry, long length) {
+        long x = nodeValue(node);
+        return carry == id ? x : mapping.apply(carry, x, length);
+    }
+
+    private long childCarry(int node, long carry) {
+        return node == NULLPTR ? carry : compose(carry, lazy.get(node));
+    }
+
+    private static long midpoint(long lo, long hi) {
+        return lo + ((hi - lo) >>> 1);
+    }
+
+    private void predicateCheck(LongPredicate f) {
+        Objects.requireNonNull(f, "f");
+        if (!f.test(e)) {
+            throw new IllegalArgumentException("The predicate must accept e.");
         }
+    }
 
-        int newCapacity = lp.length;
-
-        while (newCapacity < required) {
-            newCapacity =
-                newCapacity <= 128
-                    ? newCapacity << 1
-                    : newCapacity + (newCapacity >> 1);
+    private void rangeCheck(long l, long r) {
+        if (l > r) {
+            throw new IllegalArgumentException("Invalid range: [" + l + ", " + r + ")");
         }
-
-        lp = Arrays.copyOf(lp, newCapacity);
-        rp = Arrays.copyOf(rp, newCapacity);
-        intervalMin = Arrays.copyOf(intervalMin, newCapacity);
-        intervalSize = Arrays.copyOf(intervalSize, newCapacity);
-        value = Arrays.copyOf(value, newCapacity);
-        lazy = Arrays.copyOf(lazy, newCapacity);
+        inclusiveRangeCheck(l);
+        inclusiveRangeCheck(r);
     }
 
     private void exclusiveRangeCheck(long p) {
-        if (p < 0 || p >= DOMAIN_SIZE) {
+        if (p < 0 || p >= size) {
             throw new IndexOutOfBoundsException(
-                String.format(
-                    "Index %d out of bounds for the range [0, %d).",
-                    p,
-                    DOMAIN_SIZE
-                )
+                "Index " + p + " is not in [0, " + size + ")."
             );
         }
     }
 
     private void inclusiveRangeCheck(long p) {
-        if (p < 0 || p > DOMAIN_SIZE) {
+        if (p < 0 || p > size) {
             throw new IndexOutOfBoundsException(
-                String.format(
-                    "Index %d out of bounds for the range [0, %d].",
-                    p,
-                    DOMAIN_SIZE
-                )
+                "Index " + p + " is not in [0, " + size + "]."
             );
         }
-    }
-
-    public int nodeCount() {
-        return nodeCount;
     }
 }

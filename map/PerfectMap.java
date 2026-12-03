@@ -16,14 +16,24 @@ import java.util.function.LongBinaryOperator;
 class PerfectMapi64i64 {
     static final int KEY_NOT_FOUND_RESULT = 0;
 
+    // x/128
+    public static final long DEFAULT_EXTEND_THRESHOLD = 128L;
+    public static final long DEFAULT_SHRINK_THRESHOLD = 32L;
+    private long extend, shrink;
+
+    // 2^x
+    public static final int DEFAULT_EXTEND_MULTIPLIER = 1;
+    // 2^-x
+    public static final int DEFAULT_SHRINK_MULTIPLIER = 1;
+    private int extendMult, shrinkMult;
+
     private AvlPooli64 trees;
 
     private long[][] keys;
     private long[][] values;
     private int size = 0, mask;
-    private final LongToIntFunction hash;
     
-    public PerfectMapi64i64(int expected, LongToIntFunction hashFunction) {
+    public PerfectMapi64i64(int expected, long extT, long shrT, int extM, int shrM) {
         int initCap = 2;
         while (initCap < (expected << 1)) initCap <<= 1;
 
@@ -32,15 +42,34 @@ class PerfectMapi64i64 {
 
         mask = initCap - 1;
         values = new long[initCap][];
-        hash = hashFunction;
+
+        extend = extT;
+        shrink = shrT;
+        extendMult = extM;
+        shrinkMult = shrM;
+    }
+
+    public PerfectMapi64i64(int expected) {
+        this(expected,
+             DEFAULT_EXTEND_THRESHOLD,
+             DEFAULT_SHRINK_THRESHOLD,
+             DEFAULT_EXTEND_MULTIPLIER,
+             DEFAULT_SHRINK_MULTIPLIER
+        ); 
     }
 
     public PerfectMapi64i64() {
-        this(4, Hashi64i32.randomSeededSplitMix64());
+        this(4);
+    }
+
+    // many built-in hashers at class Hashi64i32
+    // default: randomSeededSplitMix64
+    public int hash(long key) {
+        return Hashi64i32.randomSeededSplitMix64(key);
     }
 
     private void putInternal(long key, long value) {
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
 
         if (keys[h] == null) {
             keys[h] = new long[3]; 
@@ -80,7 +109,7 @@ class PerfectMapi64i64 {
     }
 
     private void removeInternal(long key) {
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
         long[] kVec = keys[h];    
         if (kVec == null) return;
 
@@ -107,12 +136,12 @@ class PerfectMapi64i64 {
         int oldSize = size;
 
         putInternal(key, value);
-        if (size != oldSize && size >= keys.length) {
-            if (keys.length >= (1 << 30)) {
+        if (size != oldSize && ((long)size << 7) >= (keys.length * extend)) {
+            if ((Integer.MAX_VALUE >> extendMult) < keys.length) {
                 throw new IllegalStateException("Maximum capacity reached.");
             }
 
-            rehash(keys.length << 1);
+            rehash(keys.length << extendMult);
         }
     }
 
@@ -123,13 +152,13 @@ class PerfectMapi64i64 {
 
         int cap = keys.length;
 
-        if (size != oldSize && cap >= 8 && size <= cap / 4) {
-            rehash(cap >>> 1);
+        if (size != oldSize && cap >= 8 && ((long)size << 7) <= cap * shrink) {
+            rehash(Math.max(cap >>> shrinkMult, 4));
         }
     }
 
     public boolean containsKey(long key) {
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
         if (keys[h] == null) return false;
 
         int fRes = find(keys[h], key);
@@ -137,7 +166,7 @@ class PerfectMapi64i64 {
     }
 
     public long get(long key) {
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
         int fRes;
         if (keys[h] == null || (fRes = find(keys[h], key)) == KEY_NOT_FOUND_RESULT) {
             throw new NoSuchElementException("Key " + key + " not found.");
@@ -197,7 +226,7 @@ class PerfectMapi64i64 {
             throw new IllegalArgumentException("Capacity must be a power of two and >= 2.");
         }
 
-        PerfectMapi64i64 rebuilt = new PerfectMapi64i64(newCapacity >>> 1, hash);
+        PerfectMapi64i64 rebuilt = new PerfectMapi64i64(newCapacity >>> 1);
 
         long[] dumpedKeys = null;
         long[] dumpedValues = null;
@@ -241,7 +270,7 @@ class PerfectMapi64i64 {
     }
 
     public long getOrDefault(long key, long defaultValue) {
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
         long[] kVec = keys[h];
 
         if (kVec == null) return defaultValue;
@@ -255,7 +284,7 @@ class PerfectMapi64i64 {
     public long merge(long key, long value, LongBinaryOperator remappingFunction) {
         Objects.requireNonNull(remappingFunction);
 
-        int h = hash.applyAsInt(key) & mask;
+        int h = hash(key) & mask;
         long[] kVec = keys[h];
 
         if (kVec != null) {
@@ -562,186 +591,215 @@ class AvlPooli64 {
 }
 
 class Hashi64i32 {
+    private static final SecureRandom SR = new SecureRandom();
+    public static final long
+        RANDOM_64_1 = SR.nextLong(),
+        RANDOM_64_2 = SR.nextLong(),
+        RANDOM_BIG_ABS = (SR.nextBoolean() ? 1 : -1) * SR.nextLong(1L << 50, 1L << 61);
     private Hashi64i32() {}
 
-    public static LongToIntFunction low32() {
-        return v -> (int) v;
+    public static int low32(long x) {
+        return (int) x;
     }
 
-    public static LongToIntFunction high32() {
-        return v -> (int) (v >>> 32);
+    public static int high32(long x) {
+        return (int) (x >>> 32);
     }
 
-    public static LongToIntFunction javaBasicXorFold() {
-        return Long::hashCode;
+    // Long.hashCode()
+    public static int xorFold(long x) {
+        return (int) (x ^ (x >>> 32));
+    }
+    
+    public static int multiplicative(long x) {
+        return (int) xorFold(x * 0x9e3779b97f4a7c15L);
     }
 
-    public static LongToIntFunction randomXorMultiplicative() {
-        long r = ThreadLocalRandom.current().nextLong();
-        return v -> fold((v ^ r) * 0x9e3779b97f4a7c15L);
+    public static int randomXorMultiplicative(long x) {
+        return (int) xorFold((x ^ RANDOM_64_1) * (RANDOM_BIG_ABS | 1));
     }
 
-    public static LongToIntFunction wang64() {
-        return v -> {
-            long z = v;
-            z = (~z) + (z << 21);
-            z ^= z >>> 24;
-            z = (z + (z << 3)) + (z << 8);
-            z ^= z >>> 14;
-            z = (z + (z << 2)) + (z << 4);
-            z ^= z >>> 28;
-            z += z << 31;
-            return fold(z);
-        };
+    static int randomMulShift(long x) {
+        return (int) ((x * (RANDOM_64_1 | 1) + RANDOM_64_2) >>> 32);
     }
 
-    public static LongToIntFunction murmur3() {
-        return v -> fold(murmur3Finalizer(v));
+    public static int fibonacciHigh32(long x) {
+        return (int) ((x * 0x9e3779b97f4a7c15L) >>> 32);
     }
 
-    public static LongToIntFunction splitMix64() {
-        return v -> fold(splitMixFinalizer(v));
+    public static int murmur3(long x) {
+        x ^= x >>> 33;
+        x *= 0xff51afd7ed558ccdL;
+        x ^= x >>> 33;
+        x *= 0xc4ceb9fe1a85ec53L;
+        x ^= x >>> 33;
+        return xorFold(x);
     }
 
-    public static LongToIntFunction xxHash64Avalanche() {
-        return v -> {
-            long z = v;
-            z ^= z >>> 33;
-            z *= 0xc2b2ae3d27d4eb4fL;
-            z ^= z >>> 29;
-            z *= 0x165667b19e3779f9L;
-            z ^= z >>> 32;
-            return fold(z);
-        };
+    public static int splitMix64(long x) {
+        x ^= x >>> 30;
+        x *= 0xbf58476d1ce4e5b9L;
+        x ^= x >>> 27;
+        x *= 0x94d049bb133111ebL;
+        x ^= x >>> 31;
+        return xorFold(x);
     }
 
-    public static LongToIntFunction fnv1a64() {
-        return v -> {
-            long h = 0xcbf29ce484222325L;
-            for (int i = 0; i < 8; i++) {
-                h ^= (v >>> (i * 8)) & 0xffL;
-                h *= 0x100000001b3L;
+    public static int xxHashAvalanche(long x) {
+        x ^= x >>> 33;
+        x *= 0xc2b2ae3d27d4eb4fL;
+        x ^= x >>> 29;
+        x *= 0x165667b19e3779f9L;
+        x ^= x >>> 32;
+        return xorFold(x);
+    }
+
+    public static int wyhash(long x) {
+        x ^= x >>> 32;
+        x *= 0xd6e8feb86659fd93L;
+        x ^= x >>> 32;
+        x *= 0xd6e8feb86659fd93L;
+        x ^= x >>> 32;
+        return xorFold(x);
+    }
+
+    public static int lea64(long x) {
+        x ^= x >>> 32;
+        x *= 0xdaba0b6eb09322e3L;
+        x ^= x >>> 32;
+        x *= 0xdaba0b6eb09322e3L;
+        x ^= x >>> 32;
+        return xorFold(x);
+    }
+
+   public static int wang64to32(long x) {
+        x = (~x) + (x << 18);
+        x ^= x >>> 31;
+        x *= 21;
+        x ^= x >>> 11;
+        x += x << 6;
+        x ^= x >>> 22;
+        return (int) x;
+    }
+
+    public static int moremur(long x) {
+        x ^= x >>> 27;
+        x *= 0x3c79ac492ba7b653L;
+        x ^= x >>> 33;
+        x *= 0x1c69b3f74ac4ae35L;
+        x ^= x >>> 27;
+        return xorFold(x);
+    }
+
+    public static int rrmxmx(long x) {
+        x ^= Long.rotateRight(x, 49) ^ Long.rotateRight(x, 24);
+        x *= 0x9fb21c651e98df25L;
+        x ^= x >>> 28;
+        x *= 0x9fb21c651e98df25L;
+        x ^= x >>> 28;
+        return xorFold(x);
+    }
+
+    public static int sipHash24(long k0, long k1, long value) {
+        long v0 = 0x736f6d6570736575L ^ k0;
+        long v1 = 0x646f72616e646f6dL ^ k1;
+        long v2 = 0x6c7967656e657261L ^ k0;
+        long v3 = 0x7465646279746573L ^ k1;
+
+        for (int block = 0; block < 2; block++) {
+            long m = (block == 0) ? value : 0x0800000000000000L;
+
+            v3 ^= m;
+
+            // 2
+            for (int round = 0; round < 2; round++) {
+                v0 += v1;
+                v1 = Long.rotateLeft(v1, 13);
+                v1 ^= v0;
+                v0 = Long.rotateLeft(v0, 32);
+
+                v2 += v3;
+                v3 = Long.rotateLeft(v3, 16);
+                v3 ^= v2;
+
+                v0 += v3;
+                v3 = Long.rotateLeft(v3, 21);
+                v3 ^= v0;
+
+                v2 += v1;
+                v1 = Long.rotateLeft(v1, 17);
+                v1 ^= v2;
+                v2 = Long.rotateLeft(v2, 32);
             }
-            return fold(h);
-        };
-    }
 
-    public static LongToIntFunction murmur64A(long seed) {
-        return v -> {
-            final long m = 0xc6a4a7935bd1e995L;
-            final int r = 47;
-
-            long h = seed ^ 8L;
-            long k = v;
-
-            k *= m;
-            k ^= k >>> r;
-            k *= m;
-
-            h ^= k;
-            h *= m;
-
-            h ^= h >>> r;
-            h *= m;
-            h ^= h >>> r;
-
-            return fold(h);
-        };
-    }
-
-    public static LongToIntFunction seededSplitMix64(long seed) {
-        return v -> fold(splitMixFinalizer(v + seed));
-    }
-
-    public static LongToIntFunction seededMurmur3(long seed) {
-        return v -> fold(murmur3Finalizer(v ^ seed));
-    }
-
-    public static LongToIntFunction randomSeededSplitMix64() {
-        long seed = ThreadLocalRandom.current().nextLong();
-        return seededSplitMix64(seed);
-    }
-
-
-    public static LongToIntFunction randomSeededMurmur3() {
-        long seed = ThreadLocalRandom.current().nextLong();
-        return seededMurmur3(seed);
-    }
-
-    public static LongToIntFunction sipHash24(long k0, long k1) {
-        return v -> sipHash24ToInt(v, k0, k1);
-    }
-
-    public static LongToIntFunction randomSipHash24() {
-        SecureRandom random = new SecureRandom();
-        long k0 = random.nextLong();
-        long k1 = random.nextLong();
-        return sipHash24(k0, k1);
-    }
-
-    private static int fold(long z) {
-        return (int) (z ^ (z >>> 32));
-    }
-
-    private static long murmur3Finalizer(long z) {
-        z ^= z >>> 33;
-        z *= 0xff51afd7ed558ccdL;
-        z ^= z >>> 33;
-        z *= 0xc4ceb9fe1a85ec53L;
-        z ^= z >>> 33;
-        return z;
-    }
-
-    private static long splitMixFinalizer(long z) {
-        z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
-        z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
-        z ^= z >>> 31;
-        return z;
-    }
-
-    private static int sipHash24ToInt(long value, long k0, long k1) {
-        long[] s = {
-            0x736f6d6570736575L ^ k0,
-            0x646f72616e646f6dL ^ k1,
-            0x6c7967656e657261L ^ k0,
-            0x7465646279746573L ^ k1
-        };
-
-        s[3] ^= value;
-        sipRounds(s, 2);
-        s[0] ^= value;
-
-        long last = 8L << 56;
-        s[3] ^= last;
-        sipRounds(s, 2);
-        s[0] ^= last;
-
-        s[2] ^= 0xff;
-        sipRounds(s, 4);
-
-        return fold(s[0] ^ s[1] ^ s[2] ^ s[3]);
-    }
-
-    private static void sipRounds(long[] s, int count) {
-        for (int i = 0; i < count; i++) {
-            s[0] += s[1];
-            s[1] = Long.rotateLeft(s[1], 13);
-            s[1] ^= s[0];
-            s[0] = Long.rotateLeft(s[0], 32);
-
-            s[2] += s[3];
-            s[3] = Long.rotateLeft(s[3], 16);
-            s[3] ^= s[2];
-
-            s[0] += s[3];
-            s[3] = Long.rotateLeft(s[3], 21);
-            s[3] ^= s[0];
-
-            s[2] += s[1];
-            s[1] = Long.rotateLeft(s[1], 17);
-            s[1] ^= s[2];
-            s[2] = Long.rotateLeft(s[2], 32);
+            v0 ^= m;
         }
+
+        v2 ^= 0xffL;
+
+        // 4
+        for (int round = 0; round < 4; round++) {
+            v0 += v1;
+            v1 = Long.rotateLeft(v1, 13);
+            v1 ^= v0;
+            v0 = Long.rotateLeft(v0, 32);
+
+            v2 += v3;
+            v3 = Long.rotateLeft(v3, 16);
+            v3 ^= v2;
+
+            v0 += v3;
+            v3 = Long.rotateLeft(v3, 21);
+            v3 ^= v0;
+
+            v2 += v1;
+            v1 = Long.rotateLeft(v1, 17);
+            v1 ^= v2;
+            v2 = Long.rotateLeft(v2, 32);
+        }
+
+        return xorFold(v0 ^ v1 ^ v2 ^ v3);
+    }
+
+    public static int randomSeededSplitMix64(long x) {
+        return splitMix64(x + RANDOM_64_1);
+    }
+
+    public static int randomSeededMurmur3(long x) {
+        return murmur3(x ^ RANDOM_64_1);
+    }
+
+    public static int randomSeededMoremur(long x) {
+        return moremur(x ^ RANDOM_64_1);
+    }
+
+    public static int randomSeededXxHashAvalanche(long x) {
+        return xxHashAvalanche(x + RANDOM_64_1);
+    }
+
+    public static int randomSeededWang64to32(long x) {
+        return wang64to32(x ^ RANDOM_64_1);
+    }
+
+    public static int randomSeededWyhash(long x) {
+        return wyhash(x + RANDOM_64_1);
+    }
+
+    public static int randomSeededLea64(long x) {
+        return lea64(x + RANDOM_64_1);
+    }
+
+    public static int randomSeededRrmxmx(long x) {
+        return rrmxmx(x ^ RANDOM_64_1);
+    }
+
+    public static int randomKeySipHash24(long x) {
+        return sipHash24(RANDOM_64_1, RANDOM_64_2, x);
+    }
+
+    // test
+    public static int _test_supply0(long x) {
+        return 0;
     }
 }
 
@@ -749,7 +807,7 @@ public class PerfectMap {
     public static void main(String[] args) {
         // Random rnd = new Random(1312312);
         for (int round = 0; round < 1000; round++) {
-            PerfectMapi64i64 m = new PerfectMapi64i64(16, k -> (int)k);
+            PerfectMapi64i64 m = new PerfectMapi64i64();
             // HashMap<Long, Long> ref = new HashMap<>();
             for (int i = 0; i < 200000; i++) {
                 long k = 600000 + (i%33333);
